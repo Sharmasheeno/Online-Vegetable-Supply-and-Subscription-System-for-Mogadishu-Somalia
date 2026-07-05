@@ -1,0 +1,350 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------
+// User & Auth Identity
+// ------------------------------------------------------
+
+enum Role {
+  ADMIN
+  SUPPLIER
+  RESTAURANT
+  DELIVERY_AGENT
+}
+
+model User {
+  id             String    @id @default(uuid())
+  phone          String    @unique
+  email          String?   @unique
+  passwordHash   String?
+  role           Role      @default(RESTAURANT)
+  
+  isVerified     Boolean   @default(false)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Relations
+  restaurantProfile   RestaurantProfile?
+  supplierProfile     SupplierProfile?
+  deliveryProfile     DeliveryAgentProfile?
+  otpVerifications    OtpVerification[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+}
+
+model OtpVerification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  code      String
+  expiresAt DateTime
+  isUsed    Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+// ------------------------------------------------------
+// Profiles
+// ------------------------------------------------------
+
+model RestaurantProfile {
+  id             String    @id @default(uuid())
+  userId         String    @unique
+  user           User      @relation(fields: [userId], references: [id])
+  businessName   String
+  contactPerson  String
+  address        String
+  latitude           Float?
+  longitude          Float?
+  assignedSupplierId String?
+  assignedSupplier   SupplierProfile? @relation("SupplierToRestaurant", fields: [assignedSupplierId], references: [id])
+  
+  orders             Order[]
+  subscriptions  Subscription[]
+  invoices       Invoice[]
+}
+
+model SupplierProfile {
+  id                String    @id @default(uuid())
+  userId            String    @unique
+  user              User      @relation(fields: [userId], references: [id])
+  businessName      String
+  warehouseLocation String
+  
+  products            Product[]
+  assignedRestaurants RestaurantProfile[] @relation("SupplierToRestaurant")
+}
+
+model DeliveryAgentProfile {
+  id             String    @id @default(uuid())
+  userId         String    @unique
+  user           User      @relation(fields: [userId], references: [id])
+  vehicleType    String    // e.g., "Motorcycle", "TukTuk", "Van"
+  licensePlate   String?
+  isAvailable    Boolean   @default(true)
+
+  deliveries     Delivery[]
+}
+
+// ------------------------------------------------------
+// Catalog & Inventory
+// ------------------------------------------------------
+
+model Category {
+  id          String    @id @default(uuid())
+  name        String    @unique
+  description String?
+  products    Product[]
+}
+
+model Product {
+  id             String   @id @default(uuid())
+  supplierId     String
+  supplier       SupplierProfile @relation(fields: [supplierId], references: [id])
+  categoryId     String
+  category       Category @relation(fields: [categoryId], references: [id])
+  
+  name           String
+  description    String?
+  imageUrl       String?
+  
+  price          Float
+  unit           String   // e.g., "kg", "bundle", "carton"
+  stock          Int      @default(0)
+  reservedStock  Int      @default(0) // Stock claimed by active subscriptions
+  moq            Int      @default(1) // Minimum order quantity
+  
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  orderItems        OrderItem[]
+  subscriptionItems SubscriptionItem[]
+  cartItems         CartItem[]
+}
+
+// ------------------------------------------------------
+// Shopping Cart
+// ------------------------------------------------------
+
+model Cart {
+  id           String      @id @default(uuid())
+  restaurantId String      @unique
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  items        CartItem[]
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  cartId    String
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Int
+}
+
+// ------------------------------------------------------
+// Subscriptions
+// ------------------------------------------------------
+
+enum Frequency {
+  DAILY
+  WEEKLY
+  BI_WEEKLY
+}
+
+model Subscription {
+  id           String    @id @default(uuid())
+  restaurantId String
+  restaurant   RestaurantProfile @relation(fields: [restaurantId], references: [id])
+  
+  frequency    Frequency
+  nextRun      DateTime  @db.Date
+  
+  isPaused     Boolean   @default(false)
+  pausedUntil  DateTime? @db.Date
+  
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  
+  items        SubscriptionItem[]
+}
+
+model SubscriptionItem {
+  id             String       @id @default(uuid())
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product      @relation(fields: [productId], references: [id])
+  quantity       Int
+  priceAtTime    Float        // Locked-in price or current market price tracker
+}
+
+// ------------------------------------------------------
+// Orders Workflow
+// ------------------------------------------------------
+
+enum OrderStatus {
+  PENDING
+  PAID
+  ASSIGNED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  FAILED
+}
+
+enum OrderType {
+  ONE_TIME
+  SUBSCRIPTION_GENERATED
+}
+
+model Order {
+  id             String    @id @default(uuid())
+  referenceCode  String    @unique
+  restaurantId   String
+  restaurant     RestaurantProfile @relation(fields: [restaurantId], references: [id])
+  
+  type           OrderType @default(ONE_TIME)
+  status         OrderStatus @default(PENDING)
+  totalAmount    Float
+  
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  items          OrderItem[]
+  payments       Payment[]
+  delivery       Delivery?
+}
+
+model OrderItem {
+  id        String   @id @default(uuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Int
+  price     Float
+}
+
+// ------------------------------------------------------
+// Payments & Invoices
+// ------------------------------------------------------
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  CANCELLED
+}
+
+enum Gateway {
+  EVC_PLUS
+  EDAHAB
+}
+
+model Payment {
+  id            String    @id @default(uuid())
+  orderId       String
+  order         Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  amount        Float
+  status        PaymentStatus @default(PENDING)
+  gateway       Gateway
+  gatewayRef    String?   @unique // Trans ID from EVC/e-Dahab
+  
+  phoneUsed     String
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  invoice       Invoice?
+}
+
+model Invoice {
+  id             String    @id @default(uuid())
+  restaurantId   String
+  restaurant     RestaurantProfile @relation(fields: [restaurantId], references: [id])
+  paymentId      String    @unique
+  payment        Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  
+  invoiceNumber  String    @unique
+  pdfUrl         String?
+  issuedAt       DateTime  @default(now())
+}
+
+// ------------------------------------------------------
+// Deliveries & Logistics
+// ------------------------------------------------------
+
+enum DeliveryStatus {
+  NOT_ASSIGNED
+  ASSIGNED
+  PICKED_UP
+  IN_TRANSIT
+  DELIVERED
+  FAILED
+}
+
+model Delivery {
+  id             String    @id @default(uuid())
+  orderId        String    @unique
+  order          Order     @relation(fields: [orderId], references: [id])
+  
+  agentId        String?
+  agent          DeliveryAgentProfile? @relation(fields: [agentId], references: [id])
+  
+  status         DeliveryStatus @default(NOT_ASSIGNED)
+  proofImageUrl  String?
+  failureReason  String?
+  notes          String?
+  
+  assignedAt     DateTime?
+  pickedUpAt     DateTime?
+  deliveredAt    DateTime?
+  
+  events         DeliveryEvent[]
+}
+
+model DeliveryEvent {
+  id          String   @id @default(uuid())
+  deliveryId  String
+  delivery    Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  status      DeliveryStatus
+  latitude    Float?
+  longitude   Float?
+  createdAt   DateTime @default(now())
+}
+
+// ------------------------------------------------------
+// System Auxiliary
+// ------------------------------------------------------
+
+model Notification {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  title      String
+  message    String
+  isRead     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entity     String   // e.g., 'Order', 'Product'
+  entityId   String?
+  details    String?  // JSON payload
+  createdAt  DateTime @default(now())
+}
